@@ -780,6 +780,7 @@ dependencies = [
  "ash",
  "gpu-allocator",
  "tracing",
+ "victory-shader",
 ]
 
 [[package]]

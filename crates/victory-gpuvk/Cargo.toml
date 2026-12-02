@@ -10,6 +10,7 @@ publish.workspace = true
 ash = { version = "0.38.0", features = ["loaded"] }
 gpu-allocator = { version = "0.28.0", features = ["vulkan"] }
 tracing.workspace = true
+victory-shader.workspace = true
 
 [lints]
 workspace = true
