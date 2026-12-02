@@ -244,6 +244,82 @@ fn emits_integer_ops_and_structured_branch() {
     validate_spirv(&inverted);
 }
 
+#[test]
+fn emits_reverse_subtract_shifts_and_bitwise_not() {
+    for (encoding, opcode, expected_spirv_opcode) in [
+        (Encoding::Vop2, 0x027, 130),
+        (Encoding::Vop2, 0x016, 194),
+        (Encoding::Vop2, 0x018, 195),
+        (Encoding::Vop2, 0x01a, 196),
+    ] {
+        let program = binary_program(encoding, opcode);
+        let words = emit_compute(&program, Value(3), [8, 1, 1]).unwrap();
+        assert!(contains_opcode(&words, expected_spirv_opcode));
+        validate_spirv(&words);
+    }
+
+    let program = unary_not_program();
+    let words = emit_compute(&program, Value(2), [8, 1, 1]).unwrap();
+    assert!(contains_opcode(&words, 200), "missing OpNot");
+    validate_spirv(&words);
+}
+
+fn binary_program(encoding: Encoding, opcode: u16) -> Program {
+    let lhs = mov_b32(0, 5, 1);
+    let rhs = mov_b32(1, 2, 2);
+    let operation = Inst {
+        machine: Instruction::new(8, encoding, opcode, Vec::new()),
+        fields: Fields::Valu(Valu {
+            dst: Some(Operand::Vector { reg: 2, dwords: 1 }),
+            src: vec![
+                Operand::Vector { reg: 0, dwords: 1 },
+                Operand::Vector { reg: 1, dwords: 1 },
+            ],
+            ..Valu::default()
+        }),
+        reads: vec![(Reg::V(0), Value(1)), (Reg::V(1), Value(2))],
+        writes: vec![(Reg::V(2), Value(3))],
+    };
+    Program {
+        wave64: false,
+        vgprs: 3,
+        blocks: vec![Block {
+            offset: 0,
+            preds: Vec::new(),
+            phis: Vec::new(),
+            insts: vec![lhs, rhs, operation],
+            exit: Exit::End,
+        }],
+        inputs: Vec::new(),
+    }
+}
+
+fn unary_not_program() -> Program {
+    let source = mov_b32(0, 0x55aa, 1);
+    let operation = Inst {
+        machine: Instruction::new(4, Encoding::Vop1, 0x037, Vec::new()),
+        fields: Fields::Valu(Valu {
+            dst: Some(Operand::Vector { reg: 1, dwords: 1 }),
+            src: vec![Operand::Vector { reg: 0, dwords: 1 }],
+            ..Valu::default()
+        }),
+        reads: vec![(Reg::V(0), Value(1))],
+        writes: vec![(Reg::V(1), Value(2))],
+    };
+    Program {
+        wave64: false,
+        vgprs: 2,
+        blocks: vec![Block {
+            offset: 0,
+            preds: Vec::new(),
+            phis: Vec::new(),
+            insts: vec![source, operation],
+            exit: Exit::End,
+        }],
+        inputs: Vec::new(),
+    }
+}
+
 fn contains_opcode(words: &[u32], opcode: u16) -> bool {
     let mut offset = 5;
     while offset < words.len() {

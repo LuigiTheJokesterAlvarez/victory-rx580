@@ -44,6 +44,10 @@ const OP_BITCAST: u16 = 124;
 const OP_BITWISE_OR: u16 = 197;
 const OP_BITWISE_XOR: u16 = 198;
 const OP_BITWISE_AND: u16 = 199;
+const OP_BITWISE_NOT: u16 = 200;
+const OP_SHIFT_RIGHT_LOGICAL: u16 = 194;
+const OP_SHIFT_RIGHT_ARITHMETIC: u16 = 195;
+const OP_SHIFT_LEFT_LOGICAL: u16 = 196;
 const OP_LOGICAL_NOT: u16 = 168;
 const OP_I_EQUAL: u16 = 170;
 const OP_I_NOT_EQUAL: u16 = 171;
@@ -425,16 +429,39 @@ fn lower_valu(
         return Ok(());
     }
 
-    let (opcode, result_type, source_type) = match name {
-        "v_add_f32" => (OP_FADD, f32_ty, f32_ty),
-        "v_sub_f32" => (OP_FSUB, f32_ty, f32_ty),
-        "v_mul_f32" => (OP_FMUL, f32_ty, f32_ty),
-        "v_add_u32" | "v_add_nc_u32" => (OP_IADD, u32_ty, u32_ty),
-        "v_sub_nc_u32" => (OP_ISUB, u32_ty, u32_ty),
-        "v_mul_lo_u32" => (OP_IMUL, u32_ty, u32_ty),
-        "v_and_b32" => (OP_BITWISE_AND, u32_ty, u32_ty),
-        "v_or_b32" => (OP_BITWISE_OR, u32_ty, u32_ty),
-        "v_xor_b32" => (OP_BITWISE_XOR, u32_ty, u32_ty),
+    if name == "v_not_b32" {
+        if fields.src.len() != 1 {
+            return Err(unsupported("not operand count"));
+        }
+        let source = source_id(
+            fields.src[0],
+            instruction,
+            values,
+            ids,
+            constants,
+            function,
+            u32_ty,
+        )?;
+        let result = ids.next();
+        emit(function, OP_BITWISE_NOT, &[u32_ty, result, source]);
+        values.insert(output, result);
+        return Ok(());
+    }
+
+    let (opcode, result_type, source_type, reverse_operands) = match name {
+        "v_add_f32" => (OP_FADD, f32_ty, f32_ty, false),
+        "v_sub_f32" => (OP_FSUB, f32_ty, f32_ty, false),
+        "v_mul_f32" => (OP_FMUL, f32_ty, f32_ty, false),
+        "v_add_u32" | "v_add_nc_u32" => (OP_IADD, u32_ty, u32_ty, false),
+        "v_sub_nc_u32" => (OP_ISUB, u32_ty, u32_ty, false),
+        "v_subrev_nc_u32" => (OP_ISUB, u32_ty, u32_ty, true),
+        "v_mul_lo_u32" => (OP_IMUL, u32_ty, u32_ty, false),
+        "v_and_b32" => (OP_BITWISE_AND, u32_ty, u32_ty, false),
+        "v_or_b32" => (OP_BITWISE_OR, u32_ty, u32_ty, false),
+        "v_xor_b32" => (OP_BITWISE_XOR, u32_ty, u32_ty, false),
+        "v_lshrrev_b32" => (OP_SHIFT_RIGHT_LOGICAL, u32_ty, u32_ty, true),
+        "v_ashrrev_i32" => (OP_SHIFT_RIGHT_ARITHMETIC, u32_ty, u32_ty, true),
+        "v_lshlrev_b32" => (OP_SHIFT_LEFT_LOGICAL, u32_ty, u32_ty, true),
         _ => return Err(unsupported("GFX10 opcode")),
     };
     if fields.src.len() != 2 {
@@ -467,6 +494,11 @@ fn lower_valu(
         (lhs, rhs)
     };
     let raw_result = ids.next();
+    let (lhs, rhs) = if reverse_operands {
+        (rhs, lhs)
+    } else {
+        (lhs, rhs)
+    };
     emit(function, opcode, &[result_type, raw_result, lhs, rhs]);
     let stored_result = if result_type == f32_ty {
         bitcast(ids, function, u32_ty, raw_result)

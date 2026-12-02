@@ -82,6 +82,20 @@ fn run_spirv_smoke_test() {
         Value(5),
         &[199, 197, 198, 62],
     );
+    for (name, opcode, spirv_opcode) in [
+        ("reverse unsigned subtract", 0x027, 130),
+        ("logical shift right", 0x016, 194),
+        ("arithmetic shift right", 0x018, 195),
+        ("logical shift left", 0x01a, 196),
+    ] {
+        run_spirv_subtest(
+            name,
+            &extra_binary_program(opcode),
+            Value(3),
+            &[spirv_opcode, 62],
+        );
+    }
+    run_spirv_subtest("bitwise not", &bitwise_not_program(), Value(2), &[200, 62]);
 
     for (name, compare_opcode, spirv_opcode) in [
         ("SCC equal signed", 0x000, 170),
@@ -214,6 +228,28 @@ fn integer_bitwise_program() -> Program {
     let or = alu(Encoding::Vop2, 0x01c, 3, 0, Value(1), 1, Value(2), 4, 12);
     let xor = alu(Encoding::Vop2, 0x01d, 4, 2, Value(3), 3, Value(4), 5, 16);
     linear_program(vec![a, b, and, or, xor], 5)
+}
+
+fn extra_binary_program(opcode: u16) -> Program {
+    let lhs = move_constant(0, 5, 1);
+    let rhs = move_constant(1, 2, 2);
+    let operation = alu(Encoding::Vop2, opcode, 2, 0, Value(1), 1, Value(2), 3, 8);
+    linear_program(vec![lhs, rhs, operation], 3)
+}
+
+fn bitwise_not_program() -> Program {
+    let source = move_constant(0, 0x55aa, 1);
+    let operation = Inst {
+        machine: Instruction::new(4, Encoding::Vop1, 0x037, Vec::new()),
+        fields: Fields::Valu(Valu {
+            dst: Some(Operand::Vector { reg: 1, dwords: 1 }),
+            src: vec![Operand::Vector { reg: 0, dwords: 1 }],
+            ..Valu::default()
+        }),
+        reads: vec![(Reg::V(0), Value(1))],
+        writes: vec![(Reg::V(1), Value(2))],
+    };
+    linear_program(vec![source, operation], 2)
 }
 
 fn comparison_diamond(compare_opcode: u16, branch_opcode: u16) -> Program {
