@@ -1,8 +1,9 @@
 //! Initial Vulkan compute backend for constant-fed GFX10 IR.
 //!
-//! This backend supports a small ALU set and one structured selection diamond,
-//! and writes one selected SSA value per invocation to a storage buffer at
-//! set 0, binding 0. Inputs, phi nodes, and other CFG shapes are rejected.
+//! This backend supports a small ALU set (including arithmetic, min/max,
+//! shifts, and bitwise operations) and one structured selection diamond. It
+//! writes one selected SSA value per invocation to a storage buffer at set 0,
+//! binding 0. Inputs, phi nodes, and other CFG shapes are rejected.
 
 use std::collections::HashMap;
 
@@ -14,6 +15,8 @@ const MAGIC: u32 = 0x0723_0203;
 const VERSION_1_3: u32 = 0x0001_0300;
 
 const OP_CAPABILITY: u16 = 17;
+const OP_EXT_INST_IMPORT: u16 = 11;
+const OP_EXT_INST: u16 = 12;
 const OP_MEMORY_MODEL: u16 = 14;
 const OP_ENTRY_POINT: u16 = 15;
 const OP_EXECUTION_MODE: u16 = 16;
@@ -106,6 +109,7 @@ pub fn emit_compute(
     let ptr_storage_u32_ty = ids.next();
     let function_ty = ids.next();
     let function_id = ids.next();
+    let glsl_ext_inst_set = ids.next();
     let global_id = ids.next();
     let output_buffer = ids.next();
 
@@ -157,6 +161,7 @@ pub fn emit_compute(
                     &mut function,
                     u32_ty,
                     f32_ty,
+                    glsl_ext_inst_set,
                 )?,
                 Fields::Sop { src, .. } if name.starts_with("s_cmp_") => lower_compare(
                     instruction,
@@ -229,6 +234,13 @@ pub fn emit_compute(
 
     let mut capabilities = Vec::new();
     emit(&mut capabilities, OP_CAPABILITY, &[1]);
+
+    let mut extended_instruction_imports = Vec::new();
+    emit(
+        &mut extended_instruction_imports,
+        OP_EXT_INST_IMPORT,
+        &[glsl_ext_inst_set, 0x4c53_4c47, 0x6474_732e, 0x3035_342e, 0],
+    );
 
     let mut memory_model = Vec::new();
     emit(&mut memory_model, OP_MEMORY_MODEL, &[0, 1]);
@@ -336,6 +348,7 @@ pub fn emit_compute(
 
     let mut words = vec![MAGIC, VERSION_1_3, 0, ids.bound(), 0];
     words.extend(capabilities);
+    words.extend(extended_instruction_imports);
     words.extend(memory_model);
     words.extend(entry);
     words.extend(annotations);
@@ -399,6 +412,7 @@ fn lower_valu(
     function: &mut Vec<u32>,
     u32_ty: u32,
     f32_ty: u32,
+    glsl_ext_inst_set_id: u32,
 ) -> Result<(), ShaderError> {
     let name = instruction.name();
     if fields.neg != 0
@@ -448,20 +462,56 @@ fn lower_valu(
         return Ok(());
     }
 
-    let (opcode, result_type, source_type, reverse_operands) = match name {
-        "v_add_f32" => (OP_FADD, f32_ty, f32_ty, false),
-        "v_sub_f32" => (OP_FSUB, f32_ty, f32_ty, false),
-        "v_mul_f32" => (OP_FMUL, f32_ty, f32_ty, false),
-        "v_add_u32" | "v_add_nc_u32" => (OP_IADD, u32_ty, u32_ty, false),
-        "v_sub_nc_u32" => (OP_ISUB, u32_ty, u32_ty, false),
-        "v_subrev_nc_u32" => (OP_ISUB, u32_ty, u32_ty, true),
-        "v_mul_lo_u32" => (OP_IMUL, u32_ty, u32_ty, false),
-        "v_and_b32" => (OP_BITWISE_AND, u32_ty, u32_ty, false),
-        "v_or_b32" => (OP_BITWISE_OR, u32_ty, u32_ty, false),
-        "v_xor_b32" => (OP_BITWISE_XOR, u32_ty, u32_ty, false),
-        "v_lshrrev_b32" => (OP_SHIFT_RIGHT_LOGICAL, u32_ty, u32_ty, true),
-        "v_ashrrev_i32" => (OP_SHIFT_RIGHT_ARITHMETIC, u32_ty, u32_ty, true),
-        "v_lshlrev_b32" => (OP_SHIFT_LEFT_LOGICAL, u32_ty, u32_ty, true),
+    if name == "v_xnor_b32" {
+        if fields.src.len() != 2 {
+            return Err(unsupported("xnor operand count"));
+        }
+        let lhs = source_id(
+            fields.src[0],
+            instruction,
+            values,
+            ids,
+            constants,
+            function,
+            u32_ty,
+        )?;
+        let rhs = source_id(
+            fields.src[1],
+            instruction,
+            values,
+            ids,
+            constants,
+            function,
+            u32_ty,
+        )?;
+        let xor_result = ids.next();
+        emit(function, OP_BITWISE_XOR, &[u32_ty, xor_result, lhs, rhs]);
+        let result = ids.next();
+        emit(function, OP_BITWISE_NOT, &[u32_ty, result, xor_result]);
+        values.insert(output, result);
+        return Ok(());
+    }
+
+    let (opcode, result_type, source_type, reverse_operands, ext_inst) = match name {
+        "v_add_f32" => (OP_FADD, f32_ty, f32_ty, false, None),
+        "v_sub_f32" => (OP_FSUB, f32_ty, f32_ty, false, None),
+        "v_mul_f32" => (OP_FMUL, f32_ty, f32_ty, false, None),
+        "v_min_f32" => (0, f32_ty, f32_ty, false, Some(37)),
+        "v_max_f32" => (0, f32_ty, f32_ty, false, Some(40)),
+        "v_add_u32" | "v_add_nc_u32" => (OP_IADD, u32_ty, u32_ty, false, None),
+        "v_sub_nc_u32" => (OP_ISUB, u32_ty, u32_ty, false, None),
+        "v_subrev_nc_u32" => (OP_ISUB, u32_ty, u32_ty, true, None),
+        "v_mul_lo_u32" => (OP_IMUL, u32_ty, u32_ty, false, None),
+        "v_min_i32" => (0, u32_ty, u32_ty, false, Some(39)),
+        "v_max_i32" => (0, u32_ty, u32_ty, false, Some(42)),
+        "v_min_u32" => (0, u32_ty, u32_ty, false, Some(38)),
+        "v_max_u32" => (0, u32_ty, u32_ty, false, Some(41)),
+        "v_and_b32" => (OP_BITWISE_AND, u32_ty, u32_ty, false, None),
+        "v_or_b32" => (OP_BITWISE_OR, u32_ty, u32_ty, false, None),
+        "v_xor_b32" => (OP_BITWISE_XOR, u32_ty, u32_ty, false, None),
+        "v_lshrrev_b32" => (OP_SHIFT_RIGHT_LOGICAL, u32_ty, u32_ty, true, None),
+        "v_ashrrev_i32" => (OP_SHIFT_RIGHT_ARITHMETIC, u32_ty, u32_ty, true, None),
+        "v_lshlrev_b32" => (OP_SHIFT_LEFT_LOGICAL, u32_ty, u32_ty, true, None),
         _ => return Err(unsupported("GFX10 opcode")),
     };
     if fields.src.len() != 2 {
@@ -499,7 +549,22 @@ fn lower_valu(
     } else {
         (lhs, rhs)
     };
-    emit(function, opcode, &[result_type, raw_result, lhs, rhs]);
+    if let Some(ext_inst) = ext_inst {
+        emit(
+            function,
+            OP_EXT_INST,
+            &[
+                result_type,
+                raw_result,
+                glsl_ext_inst_set_id,
+                ext_inst,
+                lhs,
+                rhs,
+            ],
+        );
+    } else {
+        emit(function, opcode, &[result_type, raw_result, lhs, rhs]);
+    }
     let stored_result = if result_type == f32_ty {
         bitcast(ids, function, u32_ty, raw_result)
     } else {

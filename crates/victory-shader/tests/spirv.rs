@@ -264,6 +264,32 @@ fn emits_reverse_subtract_shifts_and_bitwise_not() {
     validate_spirv(&words);
 }
 
+#[test]
+fn emits_float_and_integer_min_max_variants() {
+    for (opcode, ext_opcode) in [
+        (0x00f, 37),
+        (0x010, 40),
+        (0x011, 39),
+        (0x012, 42),
+        (0x013, 38),
+        (0x014, 41),
+    ] {
+        let program = binary_program(Encoding::Vop2, opcode);
+        let words = emit_compute(&program, Value(3), [8, 1, 1]).unwrap();
+        assert!(contains_glsl_ext_inst(&words, ext_opcode));
+        validate_spirv(&words);
+    }
+}
+
+#[test]
+fn emits_xnor_as_xor_then_not() {
+    let program = binary_program(Encoding::Vop2, 0x01e);
+    let words = emit_compute(&program, Value(3), [8, 1, 1]).unwrap();
+    assert!(contains_opcode(&words, 198), "missing OpBitwiseXor");
+    assert!(contains_opcode(&words, 200), "missing OpNot");
+    validate_spirv(&words);
+}
+
 fn binary_program(encoding: Encoding, opcode: u16) -> Program {
     let lhs = mov_b32(0, 5, 1);
     let rhs = mov_b32(1, 2, 2);
@@ -325,6 +351,18 @@ fn contains_opcode(words: &[u32], opcode: u16) -> bool {
     while offset < words.len() {
         let count = (words[offset] >> 16) as usize;
         if words[offset] as u16 == opcode {
+            return true;
+        }
+        offset += count;
+    }
+    false
+}
+
+fn contains_glsl_ext_inst(words: &[u32], ext_opcode: u32) -> bool {
+    let mut offset = 5;
+    while offset < words.len() {
+        let count = (words[offset] >> 16) as usize;
+        if words[offset] as u16 == 12 && count >= 5 && words[offset + 4] == ext_opcode {
             return true;
         }
         offset += count;
