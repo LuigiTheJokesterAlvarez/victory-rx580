@@ -26,6 +26,7 @@ pub enum RootBindingKind {
     Srv { slot: u8 },
     Uav { slot: u8 },
     ImmediateSampler { index: u32 },
+    BackendOwned,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -324,6 +325,39 @@ impl RootLayoutPlan {
             user_data,
             immediate_samplers,
         })
+    }
+
+    /// Adds a Vulkan binding owned by the backend rather than the guest root
+    /// metadata, such as a translation output or scratch buffer.
+    pub fn add_backend_binding(
+        &mut self,
+        set: u32,
+        binding: DescriptorBinding,
+    ) -> Result<(), RootLayoutError> {
+        let set_index = set as usize;
+        if self.pipeline_layout.descriptor_sets.len() <= set_index {
+            self.pipeline_layout
+                .descriptor_sets
+                .resize_with(set_index + 1, Vec::new);
+        }
+        let descriptor_set = &mut self.pipeline_layout.descriptor_sets[set_index];
+        if descriptor_set.iter().any(|existing| existing.binding == binding.binding) {
+            return Err(RootLayoutError::BindingCollision {
+                set,
+                binding: binding.binding,
+            });
+        }
+        self.bindings.push(RootBinding {
+            kind: RootBindingKind::BackendOwned,
+            set,
+            binding: binding.binding,
+            descriptor_type: binding.descriptor_type,
+            stages: binding.stages,
+        });
+        self.bindings.sort_by_key(|entry| (entry.set, entry.binding));
+        descriptor_set.push(binding);
+        descriptor_set.sort_by_key(|entry| entry.binding);
+        Ok(())
     }
 }
 

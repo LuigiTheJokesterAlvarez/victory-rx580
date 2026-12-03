@@ -3,8 +3,10 @@ use std::{ffi::CString, ptr};
 
 use ash::{Entry, vk};
 use victory_shader::emit::spirv::emit_compute;
+use victory_shader::emit::HostShader;
 use victory_shader::gfx10::{Encoding, Fields, Instruction, Operand, Valu};
 use victory_shader::ir::{Block, Exit, Inst, Program, Reg, Value};
+use victory_shader::native::HwStage;
 
 fn main() {
     run_spirv_smoke_test();
@@ -153,20 +155,16 @@ fn run_vulkan_compute() -> Result<Vec<u32>, Box<dyn std::error::Error>> {
     let buffer_memory = unsafe { device.allocate_memory(&allocation_info, None)? };
     unsafe { device.bind_buffer_memory(buffer, buffer_memory, 0)? };
 
-    let layout_description = victory_gpuvk::pipeline::PipelineLayoutDescription {
-        descriptor_sets: vec![vec![victory_gpuvk::pipeline::DescriptorBinding::new(
+    let mut root_layout = fire_test_root_layout();
+    root_layout.add_backend_binding(
+        0,
+        victory_gpuvk::pipeline::DescriptorBinding::new(
             0,
             vk::DescriptorType::STORAGE_BUFFER,
             1,
             vk::ShaderStageFlags::COMPUTE,
-        )]],
-        push_constants: vec![
-            vk::PushConstantRange::default()
-                .stage_flags(vk::ShaderStageFlags::COMPUTE)
-                .offset(0)
-                .size(16),
-        ],
-    };
+        ),
+    )?;
     let descriptor_pool_size = [vk::DescriptorPoolSize::default()
         .ty(vk::DescriptorType::STORAGE_BUFFER)
         .descriptor_count(1)];
@@ -176,35 +174,28 @@ fn run_vulkan_compute() -> Result<Vec<u32>, Box<dyn std::error::Error>> {
     let descriptor_pool = unsafe { device.create_descriptor_pool(&descriptor_pool_info, None)? };
     let spirv = emit_compute(&float_alu_program(), Value(5), [64, 1, 1])?;
     let layout_key = (
-        layout_description.descriptor_sets[0]
+        root_layout
+            .bindings
             .iter()
             .map(|binding| {
                 (
+                    binding.set,
                     binding.binding,
                     binding.descriptor_type.as_raw(),
-                    binding.count,
                     binding.stages.as_raw(),
                 )
             })
             .collect::<Vec<_>>(),
-        layout_description
-            .push_constants
-            .iter()
-            .map(|range| (range.stage_flags.as_raw(), range.offset, range.size))
-            .collect::<Vec<_>>(),
+        root_layout.user_data_dwords,
     );
     let pipeline_cache = victory_gpuvk::pipeline::LazyPipelineCache::default();
     let compute_pipeline = pipeline_cache.get_or_create((spirv.clone(), layout_key), || {
-        victory_gpuvk::pipeline::ComputePipeline::create_with_layout(
-            &device,
-            &spirv,
-            &layout_description,
-        )
+        victory_gpuvk::pipeline::ComputePipeline::create_with_root_layout(&device, &spirv, &root_layout)
     })?;
     let set_layouts = compute_pipeline.descriptor_set_layouts();
     let descriptor_set_info = vk::DescriptorSetAllocateInfo::default()
         .descriptor_pool(descriptor_pool)
-        .set_layouts(&set_layouts);
+        .set_layouts(&set_layouts[..1]);
     let descriptor_set = unsafe { device.allocate_descriptor_sets(&descriptor_set_info)?[0] };
     let buffer_descriptors = [vk::DescriptorBufferInfo::default()
         .buffer(buffer)
@@ -285,6 +276,23 @@ fn run_vulkan_compute() -> Result<Vec<u32>, Box<dyn std::error::Error>> {
     }
 
     Ok(output)
+}
+
+fn fire_test_root_layout() -> victory_gpuvk::root_layout::RootLayoutPlan {
+    let guest_shader = HostShader {
+        stage: HwStage::Cs,
+        dxil: Vec::new(),
+        user_data: Vec::new(),
+        samplers: Vec::new(),
+        static_samplers: Vec::new(),
+        root_cbvs: Vec::new(),
+        root_srvs: Vec::new(),
+        root_uavs: vec![0],
+        root_indexed_views: Vec::new(),
+        mesh_emulation: None,
+    };
+    victory_gpuvk::root_layout::RootLayoutPlan::from_shader(&guest_shader)
+        .expect("fire-test guest root metadata should translate to Vulkan")
 }
 
 #[cfg(target_os = "linux")]
